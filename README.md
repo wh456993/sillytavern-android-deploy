@@ -6,10 +6,10 @@
 ## 一行命令安装（Termux / ZeroTermux）
 
 ```sh
-sh -c 'for m in "https://ghfast.top/https://raw.githubusercontent.com" "https://gh-proxy.com/https://raw.githubusercontent.com" "https://raw.githubusercontent.com"; do curl -fsL -m 30 "$m/wh456993/sillytavern-android-deploy/main/%E9%85%92%E9%A6%86.sh" -o "$HOME/.tavern.sh" && head -1 "$HOME/.tavern.sh" | grep -q "^#!/bin/sh" && break; done; [ -s "$HOME/.tavern.sh" ] && sh "$HOME/.tavern.sh" setup || echo "下载脚本失败，检查网络后重试"'
+sh -c 'for m in "https://gh-proxy.com/https://raw.githubusercontent.com" "https://raw.githubusercontent.com"; do curl -fsL -m 30 "$m/wh456993/sillytavern-android-deploy/main/%E9%85%92%E9%A6%86.sh" -o "$HOME/.tavern.sh" && head -1 "$HOME/.tavern.sh" | grep -q "^#!/bin/sh" && break; done; [ -s "$HOME/.tavern.sh" ] && sh "$HOME/.tavern.sh" setup || echo "下载脚本失败，检查网络后重试"'
 ```
 
-它会：依次尝试 GitHub 镜像把 `酒馆.sh` 下载到 `~/.tavern.sh` → 执行 `setup`（安装快捷命令 → 选版本 → 测速选源 → 装 Node → 装依赖 → 启动）。  
+它会：依次尝试 gh-proxy.com 镜像与 GitHub 原始地址把 `酒馆.sh` 下载到 `~/.tavern.sh` → 执行 `setup`（安装快捷命令 → 选版本 → 测速选源 → 装 Node → 装依赖 → 启动）。  
 完成后在终端输入 `酒馆` 即可打开菜单；之后也可以在菜单里随时切换版本、备份数据。
 
 > 也可以不用一行命令：把仓库里的 `酒馆.sh` 放到任意目录，执行 `sh /路径/酒馆.sh`。
