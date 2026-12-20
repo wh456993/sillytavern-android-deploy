@@ -8,9 +8,10 @@
 #  以后：终端输入 酒馆 即可（也支持 酒馆 start|stop|status|env）
 #  版本：内置 6 个预设版本（官方 3 个 + 中文社区 3 个）+ 自定义仓库
 #  等待：下载/安装/解压/启动都会提示"预计要等多久"并显示进度条
+#  其他：菜单 8 备份/恢复数据；设置里可开关后台保活(wakelock)与开机自启(Termux:Boot)
 #=====================================================
 
-VERSION="3.2.0"
+VERSION="3.3.0"
 
 if [ -t 1 ]; then
     C_R="$(printf '\033[0m')"; C_B="$(printf '\033[1m')"
@@ -988,12 +989,213 @@ install_launcher() {
     return 0
 }
 
+#---------------- 配置读写 ----------------
+load_conf() {
+    PORT="8000"
+    LAN="0"
+    [ -f "$BASE/tavern.conf" ] || return 0
+    while IFS='=' read -r _k _v; do
+        case "$_k" in
+            PORT) PORT="$_v" ;;
+            LAN)  LAN="$_v" ;;
+        esac
+    done < "$BASE/tavern.conf"
+    return 0
+}
+
+save_conf() {
+    {
+        printf 'PORT=%s\n' "$PORT"
+        printf 'LAN=%s\n' "$LAN"
+    } > "$BASE/tavern.conf" 2>/dev/null && ok "已保存设置（$BASE/tavern.conf）" || warn "保存设置失败"
+}
+
+#---------------- 保活 / 开机自启 ----------------
+toggle_wakelock() {
+    if [ "$ENV_KIND" != "termux" ]; then
+        warn "后台保活（wakelock）仅 Termux / ZeroTermux 支持"
+        sleep 1
+        return 1
+    fi
+    if [ -f "$BASE/.wakelock_on" ]; then
+        if command -v termux-wake-unlock >/dev/null 2>&1; then
+            termux-wake-unlock >/dev/null 2>&1
+        fi
+        rm -f "$BASE/.wakelock_on"
+        ok "已释放 wakelock（关闭后台保活）"
+    else
+        if command -v termux-wake-lock >/dev/null 2>&1; then
+            termux-wake-lock >/dev/null 2>&1
+            : > "$BASE/.wakelock_on"
+            ok "已申请 wakelock（后台保活已开）"
+        else
+            warn "当前环境没有 termux-wake-lock 命令"
+        fi
+    fi
+    sleep 1
+}
+
+toggle_boot() {
+    if [ "$ENV_KIND" != "termux" ]; then
+        warn "开机自启（Termux:Boot）仅 Termux / ZeroTermux 支持"
+        sleep 1
+        return 1
+    fi
+    _bf="$HOME/.termux/boot/tavern-boot.sh"
+    if [ -f "$_bf" ]; then
+        rm -f "$_bf"
+        ok "已关闭开机自启（删除 $_bf）"
+        sleep 1
+        return 0
+    fi
+    mkdir -p "$HOME/.termux/boot" 2>/dev/null || { warn "创建 ~/.termux/boot 失败"; sleep 1; return 1; }
+    _run="$PREFIX/bin/酒馆"
+    [ -x "$_run" ] || _run="$0"
+    if command -v readlink >/dev/null 2>&1; then
+        _r=$(readlink -f "$_run" 2>/dev/null)
+        [ -n "$_r" ] && _run="$_r"
+    fi
+    {
+        printf '#!%s/bin/sh\n' "$PREFIX"
+        printf '# 开机自启脚本，由 酒馆.sh 设置生成\n'
+        printf 'termux-wake-lock >/dev/null 2>&1\n'
+        printf 'sh "%s" start >> "%s/tavern-boot.log" 2>&1\n' "$_run" "$HOME"
+    } > "$_bf" 2>/dev/null || { warn "写入失败：$_bf"; sleep 1; return 1; }
+    chmod 755 "$_bf" 2>/dev/null
+    ok "已开启开机自启：$_bf"
+    warn "手机上需要安装 Termux:Boot 并打开过一次，开机才会生效"
+    sleep 2
+}
+
+#---------------- 备份 / 恢复 ----------------
+do_backup() {
+    while :; do
+        if [ -z "$ST_DIR" ]; then
+            ST_DIR=$(find_st)
+        fi
+        _sd=""
+        [ -n "$ST_DIR" ] && _sd="$ST_DIR/data"
+        _cnt=$(ls -1 "$BASE"/tavern_backup_*.tar.gz 2>/dev/null | wc -l | tr -d ' ')
+        ui_menu "备份 / 恢复数据" \
+            "1. 立即备份数据（现有 $_cnt 份备份）" \
+            "2. 从备份恢复数据" \
+            "3. 删除备份" \
+            "0. 返回"
+        case "$PICK" in
+            1)
+                if [ -z "$_sd" ] || [ ! -d "$_sd" ]; then
+                    warn "没找到数据目录，请先部署并运行一次酒馆"
+                    pause_enter
+                    continue
+                fi
+                _out="$BASE/tavern_backup_$(date +%Y%m%d-%H%M%S).tar.gz"
+                spin_run "备份数据（tar.gz）" "5~30 秒，数据越多越久" tar czf "$_out" -C "$ST_DIR" data
+                if [ -s "$_out" ]; then
+                    _sz=$(du -h "$_out" 2>/dev/null | cut -f1)
+                    ok "备份完成：$_out（$_sz）"
+                else
+                    err "备份失败"
+                fi
+                pause_enter
+                ;;
+            2)
+                _list=$(ls -1t "$BASE"/tavern_backup_*.tar.gz 2>/dev/null)
+                if [ -z "$_list" ]; then
+                    warn "没有找到备份文件（$BASE/tavern_backup_*.tar.gz）"
+                    pause_enter
+                    continue
+                fi
+                _n=0
+                say ""
+                say "可选备份："
+                for _f in $_list; do
+                    _n=$((_n + 1))
+                    eval "_bk_$_n=\$_f"
+                    _sz=$(du -h "$_f" 2>/dev/null | cut -f1)
+                    printf '   %d) %s  %s\n' "$_n" "$(basename "$_f")" "$_sz"
+                done
+                printf '输入序号恢复（q 取消）：'
+                _k=""
+                read -r _k 2>/dev/null || continue
+                case "$_k" in
+                    q|Q|'') continue ;;
+                    *[!0-9]*) warn "输入无效"; sleep 1; continue ;;
+                esac
+                if [ "$_k" -lt 1 ] || [ "$_k" -gt "$_n" ]; then
+                    warn "输入无效"
+                    sleep 1
+                    continue
+                fi
+                eval "_sel=\$_bk_$_k"
+                if [ -z "$ST_DIR" ]; then
+                    warn "还没安装酒馆，不知道恢复到哪个目录"
+                    pause_enter
+                    continue
+                fi
+                if is_running; then
+                    info "先停止正在运行的酒馆"
+                    st_stop >/dev/null 2>&1
+                fi
+                _tmp="$BASE/.restore_tmp"
+                rm -rf "$_tmp"
+                mkdir -p "$_tmp"
+                spin_run "解压备份" "5~30 秒" tar xzf "$_sel" -C "$_tmp"
+                if [ ! -d "$_tmp/data" ]; then
+                    err "备份内容不对，里面没有 data 目录"
+                    rm -rf "$_tmp"
+                    pause_enter
+                    continue
+                fi
+                rm -rf "$ST_DIR/data"
+                mv "$_tmp/data" "$ST_DIR/data"
+                rm -rf "$_tmp"
+                ok "数据已恢复：$(basename "$_sel")"
+                info "回到菜单选 2 可重新启动酒馆"
+                pause_enter
+                ;;
+            3)
+                _list=$(ls -1t "$BASE"/tavern_backup_*.tar.gz 2>/dev/null)
+                if [ -z "$_list" ]; then
+                    warn "没有备份可删"
+                    pause_enter
+                    continue
+                fi
+                _n=0
+                say ""
+                say "备份列表："
+                for _f in $_list; do
+                    _n=$((_n + 1))
+                    eval "_bk_$_n=\$_f"
+                    printf '   %d) %s\n' "$_n" "$(basename "$_f")"
+                done
+                printf '输入要删除的序号（q 取消）：'
+                _k=""
+                read -r _k 2>/dev/null || continue
+                case "$_k" in
+                    q|Q|'') continue ;;
+                    *[!0-9]*) continue ;;
+                esac
+                if [ "$_k" -ge 1 ] && [ "$_k" -le "$_n" ]; then
+                    eval "_sel=\$_bk_$_k"
+                    rm -f "$_sel" && ok "已删除 $(basename "$_sel")"
+                fi
+                pause_enter
+                ;;
+            0|q) return 0 ;;
+        esac
+    done
+}
+
 do_settings() {
     while :; do
         if [ "$LAN" = "1" ]; then _l="已开启"; else _l="已关闭（仅本机）"; fi
+        if [ -f "$BASE/.wakelock_on" ]; then _wk="已开启"; else _wk="未开启"; fi
+        if [ -f "$HOME/.termux/boot/tavern-boot.sh" ]; then _bt="已开启"; else _bt="未开启"; fi
         ui_menu "设置" \
             "1. 修改端口（当前 $PORT）" \
             "2. 局域网访问：$_l" \
+            "3. 后台保活（wakelock）：$_wk" \
+            "4. 开机自启（Termux:Boot）：$_bt" \
             "0. 返回"
         case "$PICK" in
             1)
@@ -1004,7 +1206,8 @@ do_settings() {
                     *)
                         if [ "$_np" -ge 1024 ] && [ "$_np" -le 65535 ]; then
                             PORT="$_np"
-                            ok "端口改为 $PORT"
+                            save_conf
+                            ok "端口改为 $PORT（重启酒馆后生效）"
                         else
                             warn "端口范围不对"
                         fi
@@ -1014,8 +1217,12 @@ do_settings() {
                 ;;
             2)
                 if [ "$LAN" = "1" ]; then LAN="0"; else LAN="1"; fi
+                save_conf
+                if [ "$LAN" = "1" ]; then ok "局域网访问已开启（重启酒馆后生效）"; else ok "局域网访问已关闭（重启酒馆后生效）"; fi
                 sleep 1
                 ;;
+            3) toggle_wakelock ;;
+            4) toggle_boot ;;
             0|q) return 0 ;;
         esac
     done
@@ -1084,9 +1291,10 @@ main_menu() {
             "2. 启动酒馆" \
             "3. 停止酒馆" \
             "4. 查看状态" \
-            "5. 设置（端口 / 局域网）" \
+            "5. 设置（端口 / 局域网 / 保活 / 自启）" \
             "6. 查看日志" \
             "7. 切换 / 重装版本（预设 6 个 / 自定义仓库）" \
+            "8. 备份 / 恢复数据" \
             "0. 退出"
         case "$PICK" in
             1) do_deploy ;;
@@ -1096,6 +1304,7 @@ main_menu() {
             5) do_settings ;;
             6) do_log ;;
             7) do_version ;;
+            8) do_backup ;;
             0|q) say ""; say "再见～"; exit 0 ;;
         esac
     done
@@ -1103,6 +1312,7 @@ main_menu() {
 
 init() {
     detect_env
+    load_conf
     ST_DIR=$(find_st)
     [ -n "$ST_DIR" ] || ST_DIR=""
 }
@@ -1118,6 +1328,7 @@ main() {
             main_menu
             ;;
         version) do_version ;;
+        backup)  do_backup ;;
         env)
             info "环境：$(env_name)"
             info "BASE=$BASE"
